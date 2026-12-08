@@ -56,6 +56,7 @@ workflow illumina_bwamem_align_count {
     String  samtools_filter_flags = "0x904"  # samtools view -F: excludes unmapped/secondary/supplementary
                                              # Set to "0" to disable all filtering
     String  bwa_extra_args        = ""       # Passthrough for any additional BWA-MEM flags
+    Boolean count_input_reads     = false    # Count R1/R2 reads before alignment (slow for WGS)
 
     # -------------------------------------------------------------------------
     # Duplicate handling
@@ -149,6 +150,7 @@ workflow illumina_bwamem_align_count {
         mark_secondary        = mark_secondary,
         samtools_filter_flags = samtools_filter_flags,
         extra_args            = bwa_extra_args,
+        count_input_reads     = count_input_reads,
         cpu                   = align_cpu,
         memory                = align_mem_gb,
         disk_size             = align_disk_gb,
@@ -276,7 +278,7 @@ task bwa_index {
 
 # =============================================================================
 # TASK: bwa_mem
-# Aligns paired-end FASTQs, sorts, and filters output BAM.
+# Aligns paired-end FASTQs, filters, and sorts output BAM.
 # =============================================================================
 task bwa_mem {
   input {
@@ -294,6 +296,7 @@ task bwa_mem {
     Boolean mark_secondary        = true
     String  samtools_filter_flags = "0x904"
     String  extra_args            = ""
+    Boolean count_input_reads     = false
     Int     cpu                   = 16
     Int     memory                = 32
     Int     disk_size             = 200
@@ -324,14 +327,17 @@ task bwa_mem {
       exit 1
     fi
 
-    # Input read count QC
-    if [[ "~{read1}" == *".gz" ]]; then
-      cat_cmd="zcat"
-    else
-      cat_cmd="cat"
+    # Optional input read count QC (off by default: decompresses both FASTQs
+    # in full before alignment, which adds substantial time for WGS)
+    if [ "~{count_input_reads}" == "true" ]; then
+      if [[ "~{read1}" == *".gz" ]]; then
+        cat_cmd="zcat"
+      else
+        cat_cmd="cat"
+      fi
+      echo "R1 input reads: $("${cat_cmd}" "~{read1}" | awk 'NR%4==1' | wc -l)"
+      echo "R2 input reads: $("${cat_cmd}" "~{read2}" | awk 'NR%4==1' | wc -l)"
     fi
-    echo "R1 input reads: $("${cat_cmd}" "~{read1}" | awk 'NR%4==1' | wc -l)"
-    echo "R2 input reads: $("${cat_cmd}" "~{read2}" | awk 'NR%4==1' | wc -l)"
 
     # Build optional flag arrays — bash arrays safely handle empty/absent flags
     # without the word-splitting risk of unquoted shell variables (SC2086)
@@ -358,7 +364,10 @@ task bwa_mem {
       samtools_filter_flags+=("-F" "~{samtools_filter_flags}")
     fi
 
-    # Align, sort, filter
+    # Align -> filter -> sort in a single pipe.
+    # Filtering before sorting means only one BAM (the filtered one) is ever
+    # written to disk, roughly halving peak disk usage compared with writing
+    # an unfiltered sorted BAM first. Output is identical.
     bwa mem \
       -t ~{cpu} \
       "${bwa_optional_flags[@]+"${bwa_optional_flags[@]}"}" \
@@ -367,17 +376,15 @@ task bwa_mem {
       reference.fasta \
       "~{read1}" \
       "~{read2}" | \
-    samtools sort \
-      -@ ~{cpu} \
-      -o ~{samplename}.sorted.bam -
-
     samtools view \
-      -@ ~{cpu} \
+      -@ 4 \
       "${samtools_filter_flags[@]+"${samtools_filter_flags[@]}"}" \
       -q ~{mapq_min} \
-      -b \
-      -o ~{samplename}.sorted.filtered.bam \
-      ~{samplename}.sorted.bam
+      -u - | \
+    samtools sort \
+      -@ ~{cpu} \
+      -T ./sort_tmp \
+      -o ~{samplename}.sorted.filtered.bam -
 
     samtools index ~{samplename}.sorted.filtered.bam
     samtools flagstat ~{samplename}.sorted.filtered.bam | tee ~{samplename}.flagstat.txt
