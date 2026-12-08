@@ -87,26 +87,34 @@ workflow illumina_bwamem_align_count {
     #                non-preemptible VM. 0 = always non-preemptible.
     #                Long-running tasks (WGS alignment, MarkDuplicates) are
     #                safer at 0, since a preemption discards hours of work.
+    # *_max_retries: automatic retries after a NON-preemption failure (same
+    #                settings). Deterministic failures (e.g. disk full) fail
+    #                identically every time, so 0 avoids paying for repeats.
+    #                Use 1 if you want protection against transient errors.
     # -------------------------------------------------------------------------
     Int    index_cpu              = 2
     Int    index_mem_gb           = 8
     Int    index_disk_gb          = 50
     Int    index_preemptible      = 1
+    Int    index_max_retries      = 1
 
     Int    align_cpu              = 16
     Int    align_mem_gb           = 32
     Int    align_disk_gb          = 200
     Int    align_preemptible      = 0
+    Int    align_max_retries      = 0
 
     Int    markdup_cpu            = 4
     Int    markdup_mem_gb         = 16
     Int    markdup_disk_gb        = 200
     Int    markdup_preemptible    = 0
+    Int    markdup_max_retries    = 0
 
     Int    count_cpu              = 16
     Int    count_mem_gb           = 32
     Int    count_disk_gb          = 200
     Int    count_preemptible      = 0
+    Int    count_max_retries      = 0
 
     # -------------------------------------------------------------------------
     # Docker images (overridable for version pinning or air-gapped environments)
@@ -126,7 +134,8 @@ workflow illumina_bwamem_align_count {
       memory          = index_mem_gb,
       disk_size       = index_disk_gb,
       docker          = bwa_docker,
-      preemptible     = index_preemptible
+      preemptible     = index_preemptible,
+      max_retries     = index_max_retries
   }
 
   # ---------------------------------------------------------------------------
@@ -155,7 +164,8 @@ workflow illumina_bwamem_align_count {
         memory                = align_mem_gb,
         disk_size             = align_disk_gb,
         docker                = bwa_docker,
-        preemptible           = align_preemptible
+        preemptible           = align_preemptible,
+        max_retries           = align_max_retries
     }
 
     # Run MarkDuplicates only if skip_markdup=false (default)
@@ -170,7 +180,8 @@ workflow illumina_bwamem_align_count {
           memory            = markdup_mem_gb,
           disk_size         = markdup_disk_gb,
           docker            = picard_docker,
-          preemptible       = markdup_preemptible
+          preemptible       = markdup_preemptible,
+          max_retries       = markdup_max_retries
       }
     }
   }
@@ -205,7 +216,8 @@ workflow illumina_bwamem_align_count {
         memory               = count_mem_gb,
         disk_size            = count_disk_gb,
         docker               = subread_docker,
-        preemptible          = count_preemptible
+        preemptible          = count_preemptible,
+        max_retries          = count_max_retries
     }
   }
 
@@ -244,6 +256,7 @@ task bwa_index {
     Int    disk_size   = 50
     String docker      = "staphb/bwa:0.7.19"
     Int    preemptible = 1
+    Int    max_retries = 1
   }
 
   command <<<
@@ -271,7 +284,7 @@ task bwa_index {
     disks:       "local-disk " + disk_size + " SSD"
     disk:        disk_size + " GB"
     preemptible: preemptible
-    maxRetries:  2
+    maxRetries:  max_retries
   }
 }
 
@@ -302,6 +315,7 @@ task bwa_mem {
     Int     disk_size             = 200
     String  docker                = "staphb/bwa:0.7.19"
     Int     preemptible           = 0
+    Int     max_retries           = 0
   }
 
   command <<<
@@ -405,7 +419,7 @@ task bwa_mem {
     disks:       "local-disk " + disk_size + " SSD"
     disk:        disk_size + " GB"
     preemptible: preemptible
-    maxRetries:  2
+    maxRetries:  max_retries
   }
 }
 
@@ -425,6 +439,7 @@ task mark_duplicates {
     Int     disk_size         = 200
     String  docker            = "staphb/picard:3.1.0"
     Int     preemptible       = 0
+    Int     max_retries       = 0
   }
 
   command <<<
@@ -460,7 +475,7 @@ task mark_duplicates {
     disks:       "local-disk " + disk_size + " SSD"
     disk:        disk_size + " GB"
     preemptible: preemptible
-    maxRetries:  2
+    maxRetries:  max_retries
   }
 }
 
@@ -491,6 +506,7 @@ task featurecounts {
     Int         disk_size           = 200
     String      docker              = "biocontainers/subread:2.0.3--h9f5acd7_0"
     Int         preemptible         = 0
+    Int         max_retries         = 0
   }
 
   command <<<
@@ -531,6 +547,6 @@ task featurecounts {
     disks:       "local-disk " + disk_size + " SSD"
     disk:        disk_size + " GB"
     preemptible: preemptible
-    maxRetries:  2
+    maxRetries:  max_retries
   }
 }
