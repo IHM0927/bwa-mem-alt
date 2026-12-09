@@ -91,6 +91,8 @@ workflow illumina_bwamem_align_count {
     #                settings). Deterministic failures (e.g. disk full) fail
     #                identically every time, so 0 avoids paying for repeats.
     #                Use 1 if you want protection against transient errors.
+    # *_disk_gb:     leave blank to size the disk from the input files
+    #                automatically; set a number to force a fixed size.
     # -------------------------------------------------------------------------
     Int    index_cpu              = 2
     Int    index_mem_gb           = 8
@@ -100,13 +102,15 @@ workflow illumina_bwamem_align_count {
 
     Int    align_cpu              = 16
     Int    align_mem_gb           = 32
-    Int    align_disk_gb          = 200
+    Int?   align_disk_gb                    # blank = auto: FASTQ size x align_disk_multiplier + 50
+    Float  align_disk_multiplier  = 4.0
     Int    align_preemptible      = 0
     Int    align_max_retries      = 0
 
     Int    markdup_cpu            = 4
     Int    markdup_mem_gb         = 16
-    Int    markdup_disk_gb        = 200
+    Int?   markdup_disk_gb                  # blank = auto: BAM size x markdup_disk_multiplier + 30
+    Float  markdup_disk_multiplier = 2.5
     Int    markdup_preemptible    = 0
     Int    markdup_max_retries    = 0
 
@@ -163,6 +167,7 @@ workflow illumina_bwamem_align_count {
         cpu                   = align_cpu,
         memory                = align_mem_gb,
         disk_size             = align_disk_gb,
+        disk_multiplier       = align_disk_multiplier,
         docker                = bwa_docker,
         preemptible           = align_preemptible,
         max_retries           = align_max_retries
@@ -179,6 +184,7 @@ workflow illumina_bwamem_align_count {
           cpu               = markdup_cpu,
           memory            = markdup_mem_gb,
           disk_size         = markdup_disk_gb,
+          disk_multiplier   = markdup_disk_multiplier,
           docker            = picard_docker,
           preemptible       = markdup_preemptible,
           max_retries       = markdup_max_retries
@@ -312,16 +318,25 @@ task bwa_mem {
     Boolean count_input_reads     = false
     Int     cpu                   = 16
     Int     memory                = 32
-    Int     disk_size             = 200
+    Int?    disk_size
+    Float   disk_multiplier       = 4.0
     String  docker                = "staphb/bwa:0.7.19"
     Int     preemptible           = 0
     Int     max_retries           = 0
   }
 
+  # Peak disk = FASTQs + sort temp files + final BAM (+ reference/index).
+  # Auto size: FASTQ x multiplier + reference/index + 50 GB margin.
+  Float fastq_gb  = size(read1, "GB") + size(read2, "GB")
+  Float ref_gb    = size(reference_fasta, "GB") + size(index_bwt, "GB") + size(index_sa, "GB") + size(index_pac, "GB")
+  Int   auto_disk = ceil(fastq_gb * disk_multiplier + ref_gb * 2) + 50
+  Int   disk_gb   = select_first([disk_size, auto_disk])
+
   command <<<
     set -euo pipefail
     date | tee DATE
     echo "BWA $(bwa 2>&1 | grep Version)" | tee BWA_VERSION
+    echo "Disk: ~{disk_gb} GB (FASTQ ~{fastq_gb} GB)" >&2
     samtools --version | head -n1 | tee SAMTOOLS_VERSION
 
     # Localize reference and all index files together
@@ -416,8 +431,8 @@ task bwa_mem {
     docker:      docker
     memory:      memory + " GB"
     cpu:         cpu
-    disks:       "local-disk " + disk_size + " SSD"
-    disk:        disk_size + " GB"
+    disks:       "local-disk " + disk_gb + " SSD"
+    disk:        disk_gb + " GB"
     preemptible: preemptible
     maxRetries:  max_retries
   }
@@ -436,15 +451,21 @@ task mark_duplicates {
     Boolean remove_duplicates = false
     Int     cpu               = 4
     Int     memory            = 16
-    Int     disk_size         = 200
+    Int?    disk_size
+    Float   disk_multiplier   = 2.5
     String  docker            = "staphb/picard:3.1.0"
     Int     preemptible       = 0
     Int     max_retries       = 0
   }
 
+  # Peak disk = input BAM + output BAM (+ index/metrics)
+  Int auto_disk = ceil(size(input_bam, "GB") * disk_multiplier) + 30
+  Int disk_gb   = select_first([disk_size, auto_disk])
+
   command <<<
     set -euo pipefail
     date | tee DATE
+    echo "Disk: ~{disk_gb} GB" >&2
     picard MarkDuplicates --version 2>&1 | tee PICARD_VERSION || true
 
     picard MarkDuplicates \
@@ -472,8 +493,8 @@ task mark_duplicates {
     docker:      docker
     memory:      memory + " GB"
     cpu:         cpu
-    disks:       "local-disk " + disk_size + " SSD"
-    disk:        disk_size + " GB"
+    disks:       "local-disk " + disk_gb + " SSD"
+    disk:        disk_gb + " GB"
     preemptible: preemptible
     maxRetries:  max_retries
   }
